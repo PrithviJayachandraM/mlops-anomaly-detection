@@ -36,3 +36,9 @@ Thumbs.db
 
 # Logs
 *.log
+
+# MLflow local tracking database
+mlflow.db
+
+# MLflow local artifacts
+mlruns/
