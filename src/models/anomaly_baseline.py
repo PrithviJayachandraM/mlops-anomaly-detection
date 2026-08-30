@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+import mlflow
+
 import torch
 from dotenv import load_dotenv
 from torch.utils.data import DataLoader, random_split
@@ -173,153 +175,226 @@ def main():
     print("Batch size:", batch_size)
     print("Seed:", seed)
 
-    train_loader, validation_loader = create_dataloaders(
-        category=category,
-        image_size=image_size,
-        batch_size=batch_size,
-        validation_split=validation_split,
-        seed=seed,
-    )
+    # Tell MLflow which experiment this run belongs to.
+    mlflow.set_experiment("mvtec_bottle_anomaly")
 
-    extractor = ResNetFeatureExtractor(device)
+    # Everything inside this block belongs to ONE MLflow run.
+    with mlflow.start_run():
 
-    train_features = extract_features(
-        train_loader,
-        extractor,
-    )
+        # -------------------------------------------------
+        # 1. Log experiment configuration
+        # -------------------------------------------------
 
-    validation_features = extract_features(
-        validation_loader,
-        extractor,
-    )
+        mlflow.log_params({
+            "model": config["model"]["name"],
+            "category": category,
+            "image_size": image_size,
+            "batch_size": batch_size,
+            "validation_split": validation_split,
+            "seed": seed,
+            "distance": config["anomaly"]["distance"],
+            "threshold_percentile": threshold_percentile,
+        })
 
-    print("Training features:", train_features.shape)
-    print("Validation features:", validation_features.shape)
+        # -------------------------------------------------
+        # 2. Prepare data
+        # -------------------------------------------------
 
-    center = calculate_center(train_features)
-
-    validation_scores = calculate_anomaly_scores(
-        validation_features,
-        center,
-    )
-
-    threshold = calculate_threshold(
-        validation_scores,
-        percentile=threshold_percentile,
-    )
-
-    print("Threshold:", threshold)
-
-    print("Normal center shape:", center.shape)
-    print("Validation scores shape:", validation_scores.shape)
-    print("Validation score minimum:", validation_scores.min().item())
-    print("Validation score maximum:", validation_scores.max().item())
-    print("Validation score mean:", validation_scores.mean().item())
-
-    test_dataset = MVTecTestDataset(
-        root=DATASET_ROOT,
-        category=category,
-    )
-
-    test_results = evaluate_test_set(
-        test_dataset,
-        extractor,
-        center,
-        batch_size,
-    )
-
-    test_scores = torch.tensor(
-        [result["score"] for result in test_results]
-    )
-
-    y_true = torch.tensor([
-        0 if result["actual_type"] == "good" else 1
-        for result in test_results
-    ])
-
-    y_pred = predict_anomaly(
-        test_scores,
-        threshold,
-    ).to(torch.int64)
-
-    print()
-    print("Evaluation")
-    print("----------")
-
-    tn, fp, fn, tp = confusion_matrix(
-        y_true.numpy(),
-        y_pred.numpy(),
-        labels=[0, 1],
-    ).ravel()
-
-    print(f"TN: {tn}")
-    print(f"FP: {fp}")
-    print(f"FN: {fn}")
-    print(f"TP: {tp}")
-
-    precision = precision_score(
-        y_true.numpy(),
-        y_pred.numpy(),
-        zero_division=0,
-    )
-
-    recall = recall_score(
-        y_true.numpy(),
-        y_pred.numpy(),
-        zero_division=0,
-    )
-
-    f1 = f1_score(
-        y_true.numpy(),
-        y_pred.numpy(),
-        zero_division=0,
-    )
-
-    print()
-    print(f"Precision: {precision:.4f}")
-    print(f"Recall:    {recall:.4f}")
-    print(f"F1 score:  {f1:.4f}")
-
-    print()
-    print("Confusion matrix:")
-    print(
-        confusion_matrix(
-            y_true.numpy(),
-            y_pred.numpy(),
-            labels=[0, 1],
-        )
-    )
-    type_results = defaultdict(list)
-
-    for result in test_results:
-        type_results[result["actual_type"]].append(
-            result["score"]
+        train_loader, validation_loader = create_dataloaders(
+            category=category,
+            image_size=image_size,
+            batch_size=batch_size,
+            validation_split=validation_split,
+            seed=seed,
         )
 
-    print()
-    print("Per-type evaluation")
-    print("-------------------")
+        # -------------------------------------------------
+        # 3. Create model / feature extractor
+        # -------------------------------------------------
 
-    for defect_type, scores in sorted(type_results.items()):
-        scores_tensor = torch.tensor(scores)
+        extractor = ResNetFeatureExtractor(device)
 
-        predictions = predict_anomaly(
-            scores_tensor,
+        # -------------------------------------------------
+        # 4. Extract training and validation features
+        # -------------------------------------------------
+
+        train_features = extract_features(
+            train_loader,
+            extractor,
+        )
+
+        validation_features = extract_features(
+            validation_loader,
+            extractor,
+        )
+
+        print(
+            "Training features:",
+            train_features.shape,
+        )
+
+        print(
+            "Validation features:",
+            validation_features.shape,
+        )
+
+        # -------------------------------------------------
+        # 5. Build normality center
+        # -------------------------------------------------
+
+        center = calculate_center(
+            train_features
+        )
+
+        # -------------------------------------------------
+        # 6. Calculate validation anomaly scores
+        # -------------------------------------------------
+
+        validation_scores = calculate_anomaly_scores(
+            validation_features,
+            center,
+        )
+
+        threshold = calculate_threshold(
+            validation_scores,
+            percentile=threshold_percentile,
+        )
+
+        print(
+            "Threshold:",
             threshold,
         )
 
-        if defect_type == "good":
-            expected = torch.zeros(len(scores), dtype=torch.int)
-        else:
-            expected = torch.ones(len(scores), dtype=torch.int)
-
-        detected = predictions.sum().item()
-        total = len(scores)
-
         print(
-            f"{defect_type:15s} "
-            f"{detected}/{total} detected"
+            "Normal center shape:",
+            center.shape,
         )
 
+        print(
+            "Validation scores shape:",
+            validation_scores.shape,
+        )
+
+        print(
+            "Validation score minimum:",
+            validation_scores.min().item(),
+        )
+
+        print(
+            "Validation score maximum:",
+            validation_scores.max().item(),
+        )
+
+        print(
+            "Validation score mean:",
+            validation_scores.mean().item(),
+        )
+
+        # -------------------------------------------------
+        # 7. Evaluate test set
+        # -------------------------------------------------
+
+        test_dataset = MVTecTestDataset(
+            root=DATASET_ROOT,
+            category=category,
+        )
+
+        test_results = evaluate_test_set(
+            test_dataset,
+            extractor,
+            center,
+            batch_size,
+        )
+
+        test_scores = torch.tensor(
+            [result["score"] for result in test_results]
+        )
+
+        y_true = torch.tensor([
+            0 if result["actual_type"] == "good" else 1
+            for result in test_results
+        ])
+
+        y_pred = predict_anomaly(
+            test_scores,
+            threshold,
+        ).to(torch.int64)
+
+        # -------------------------------------------------
+        # 8. Calculate metrics
+        # -------------------------------------------------
+
+        tn, fp, fn, tp = confusion_matrix(
+            y_true.numpy(),
+            y_pred.numpy(),
+            labels=[0, 1],
+        ).ravel()
+
+        precision = precision_score(
+            y_true.numpy(),
+            y_pred.numpy(),
+            zero_division=0,
+        )
+
+        recall = recall_score(
+            y_true.numpy(),
+            y_pred.numpy(),
+            zero_division=0,
+        )
+
+        f1 = f1_score(
+            y_true.numpy(),
+            y_pred.numpy(),
+            zero_division=0,
+        )
+
+        print()
+        print("Evaluation")
+        print("----------")
+
+        print(f"TN: {tn}")
+        print(f"FP: {fp}")
+        print(f"FN: {fn}")
+        print(f"TP: {tp}")
+
+        print()
+        print(f"Precision: {precision:.4f}")
+        print(f"Recall:    {recall:.4f}")
+        print(f"F1 score:  {f1:.4f}")
+
+        print()
+        print("Confusion matrix:")
+
+        print(
+            confusion_matrix(
+                y_true.numpy(),
+                y_pred.numpy(),
+                labels=[0, 1],
+            )
+        )
+
+        # -------------------------------------------------
+        # 9. Log metrics to MLflow
+        # -------------------------------------------------
+
+        mlflow.log_metrics({
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "threshold": threshold,
+        })
+
+        # -------------------------------------------------
+        # 10. Save experiment configuration as artifact
+        # -------------------------------------------------
+
+        mlflow.log_artifact(
+            "configs/baseline.yaml",
+            artifact_path="config",
+        )
+
+        print()
+        print("MLflow run completed.")
+        
 if __name__ == "__main__":
     main()
