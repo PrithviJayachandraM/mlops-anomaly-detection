@@ -1,0 +1,16 @@
+dataset:
+  category: bottle
+
+model:
+  name: resnet18
+  pretrained: true
+
+data:
+  image_size: 224
+  batch_size: 16
+  validation_split: 0.2
+  seed: 42
+
+anomaly:
+  distance: euclidean
+  threshold_percentile: 95.0
