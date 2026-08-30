@@ -20,6 +20,7 @@ from src.data.mvtec_dataset import MVTecGoodDataset
 from src.models.feature_extractor import ResNetFeatureExtractor
 from src.data.mvtec_test_dataset import MVTecTestDataset
 from src.config import load_config
+from src.models.anomaly_detector import AnomalyDetector
 
 
 load_dotenv()
@@ -299,6 +300,30 @@ def main():
             category=category,
         )
 
+        detector = AnomalyDetector(
+            feature_extractor=extractor,
+            center=center,
+            threshold=threshold,
+        )
+
+        test_loader = DataLoader(
+            test_dataset,
+            batch_size=batch_size,
+            shuffle=False,
+        )
+
+        sample_images, _, _ = next(iter(test_loader))
+
+        scores, predictions = detector.predict(
+            sample_images
+        )
+
+        print()
+        print("Detector test")
+        print("-------------")
+        print("Scores:", scores)
+        print("Predictions:", predictions)        
+
         test_results = evaluate_test_set(
             test_dataset,
             extractor,
@@ -395,6 +420,6 @@ def main():
 
         print()
         print("MLflow run completed.")
-        
+
 if __name__ == "__main__":
     main()
