@@ -6,6 +6,8 @@ import mlflow
 import torch
 from dotenv import load_dotenv
 from torch.utils.data import DataLoader, random_split
+from mlflow import MlflowClient
+
 
 from sklearn.metrics import (
     confusion_matrix,
@@ -21,6 +23,7 @@ from src.models.feature_extractor import ResNetFeatureExtractor
 from src.data.mvtec_test_dataset import MVTecTestDataset
 from src.config import load_config
 from src.models.anomaly_detector import AnomalyDetector
+from src.models.mlflow_model import MVTecAnomalyModel
 
 
 load_dotenv()
@@ -316,6 +319,74 @@ def main():
 
         scores, predictions = detector.predict(
             sample_images
+        )
+
+        model_path = "models/baseline/detector.pt"
+
+        detector.save(
+            model_path,
+            image_size=image_size,
+        )
+
+        mlflow.log_artifact(
+            model_path,
+            artifact_path="model",
+        )
+
+        model_info = mlflow.pyfunc.log_model(
+            name="model",
+            python_model=MVTecAnomalyModel(),
+            artifacts={
+                "detector": model_path,
+            },
+            registered_model_name="bottle-anomaly",
+        )
+
+        print()
+        print("MLflow model logged:")
+        print(model_info.model_uri)
+
+        client = MlflowClient()
+
+        client.set_registered_model_alias(
+            name="bottle-anomaly",
+            alias="champion",
+            version=model_info.registered_model_version,
+        )
+
+        print("Alias:")
+        print("bottle-anomaly@champion")
+
+        loaded_detector = AnomalyDetector.load(
+            model_path,
+            device,
+        )
+
+        original_scores, original_predictions = (
+            detector.predict(sample_images)
+        )
+
+        loaded_scores, loaded_predictions = (
+            loaded_detector.predict(sample_images)
+        )
+
+        print()
+        print("Save / Load Test")
+        print("----------------")
+        print(
+            "Predictions identical:",
+            torch.equal(
+                original_predictions,
+                loaded_predictions,
+            ),
+        )
+
+        print(
+            "Scores identical:",
+            torch.allclose(
+                original_scores,
+                loaded_scores,
+            ),
         )
 
         print()
